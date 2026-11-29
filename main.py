@@ -4,6 +4,8 @@ import base64
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Depends, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -112,6 +114,20 @@ app = FastAPI(
 )
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """
+    El 422 de siempre, sin el valor rechazado (`input`) (#418).
+
+    El manejador de FastAPI lo devuelve, y hay valores que el parser de JSON acepta pero que no se
+    pueden volver a escribir: `NaN`, `Infinity` o un surrogate suelto (`"\\ud800"`). Armar la
+    respuesta fallaba y un pedido mal armado salía como 500. Los fronts sólo leen `msg`.
+    """
+    errores = [{k: v for k, v in error.items() if k != "input"} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errores)})
+
 
 # CORS Configuration — origins from env (CORS_ORIGINS, comma-separated)
 #
