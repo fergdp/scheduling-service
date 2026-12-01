@@ -346,7 +346,12 @@ def _turnos_activos_en_rango(db: Session, dentist_user_id: int, clinic_id: int,
 
 
 def _gcal_description(apt: Appointment) -> tuple[str, str]:
-    summary = f"Turno dental: {apt.patient_name or f'Paciente #{apt.patient_user_id}'}"
+    # Solo el nombre del paciente: en el celular del odontólogo el prefijo "Turno dental:"
+    # tapaba el nombre, que es lo que necesita ver primero (ya sabe que es un turno). La marca
+    # de que el evento es de atuconsul la da el color del evento (COLOR_ATUCONSUL), no el texto.
+    # Decidido sabiendo que el paciente invitado recibe este mismo título (Google no permite uno
+    # por invitado) y que el color no le llega: su invitación dice sólo su nombre (2026-11-30).
+    summary = apt.patient_name or f"Paciente #{apt.patient_user_id}"
     extra_fields = [
         ("Paciente",  apt.patient_name),
         ("Email",     apt.patient_email),

@@ -13,6 +13,11 @@ GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
 GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI")
 
+# Color de los eventos que crea el turnero, para que el odontólogo los distinga de un vistazo
+# en su calendario. Google NO acepta un hex arbitrario: sólo un `colorId` de 1 a 11 (presets).
+# "7" es Peacock, el celeste: lo más parecido al "celeste clarito" que pidió la odontóloga.
+COLOR_ATUCONSUL = "7"
+
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events.freebusy",
     "https://www.googleapis.com/auth/calendar.events",
@@ -113,6 +118,7 @@ def create_google_event(
     event = {
         "summary": summary,
         "description": description,
+        "colorId": COLOR_ATUCONSUL,
         "start": {"dateTime": start_time.isoformat() + "Z", "timeZone": "UTC"},
         "end":   {"dateTime": end_time.isoformat()   + "Z", "timeZone": "UTC"},
     }
@@ -141,6 +147,9 @@ def update_google_event(
     event = {
         "summary": summary,
         "description": description,
+        # `update` reemplaza el evento entero: sin el color acá, mover un turno lo dejaría
+        # con el color por defecto del calendario.
+        "colorId": COLOR_ATUCONSUL,
         "start": {"dateTime": start_time.isoformat() + "Z", "timeZone": "UTC"},
         "end":   {"dateTime": end_time.isoformat()   + "Z", "timeZone": "UTC"},
     }

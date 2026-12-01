@@ -11,7 +11,9 @@ celular del odontólogo.
 """
 import pytest
 from datetime import datetime
+from types import SimpleNamespace
 
+from routers.appointments import _gcal_description
 from utils.google_calendar import (
     create_google_event, delete_google_event, get_free_busy, update_google_event,
 )
@@ -120,6 +122,54 @@ def test_mover_con_invitado_le_avisa_del_cambio():
 
     assert servicio.update.kwargs["sendUpdates"] == "all"
     assert servicio.update.kwargs["body"]["attendees"] == [{"email": "ana@correo.com"}]
+
+
+# ---------------------------------------------------------------------------
+# Cómo se ve en el calendario del odontólogo: título y color
+# ---------------------------------------------------------------------------
+
+def test_crear_pinta_el_evento_de_celeste():
+    """
+    El color marca que el evento es de atuconsul. Google sólo acepta un `colorId` de 1 a 11:
+    "7" es Peacock, el celeste que pidió la odontóloga.
+    """
+    servicio = _ServicioFalso()
+    create_google_event(servicio, "primary", INICIO, FIN, "Ana Gómez", "Detalle")
+
+    assert servicio.insert.kwargs["body"]["colorId"] == "7"
+
+
+def test_mover_conserva_el_color():
+    """
+    `events().update` reemplaza el evento entero: si el cuerpo no trae el color, mover un turno
+    lo deja con el color por defecto del calendario.
+    """
+    servicio = _ServicioFalso()
+    update_google_event(servicio, "primary", "evt-1", "Ana Gómez", INICIO, FIN, "Detalle")
+
+    assert servicio.update.kwargs["body"]["colorId"] == "7"
+
+
+def _turno(**campos):
+    base = dict(patient_name=None, patient_user_id=42, patient_email=None, patient_phone=None,
+                patient_dni=None, patient_address=None, reason=None)
+    return SimpleNamespace(**{**base, **campos})
+
+
+def test_el_titulo_es_solo_el_nombre_del_paciente():
+    """
+    En el celular el título se corta: con un prefijo adelante ("Turno dental: …") el nombre
+    del paciente quedaba tapado. Va sólo el nombre; que es de atuconsul lo dice el color.
+    """
+    titulo, _ = _gcal_description(_turno(patient_name="Ana Gómez"))
+
+    assert titulo == "Ana Gómez"
+
+
+def test_sin_nombre_el_titulo_dice_que_paciente_es():
+    titulo, _ = _gcal_description(_turno(patient_name=None, patient_user_id=42))
+
+    assert titulo == "Paciente #42"
 
 
 def test_borrar_siempre_avisa():
