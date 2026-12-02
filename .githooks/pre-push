@@ -1,0 +1,45 @@
+#!/bin/bash
+# Pre-push de scheduling-service: corre la suite con cobertura antes de dejar pushear.
+#
+# Está versionado en .githooks/ y se activa una vez por clon con:
+#     git config core.hooksPath .githooks
+# Con eso lo usan también todos los worktrees de ese clon.
+#
+# Busca el venv en dos lugares: primero el del worktree desde el que se pushea (si tiene uno
+# propio) y, si no, el del árbol principal. Antes llamaba a `pytest` suelto y desde un worktree
+# sin venv fallaba con «pytest: command not found».
+set -u
+
+# Carpeta del worktree desde el que se pushea, y del árbol principal (el dueño de .git).
+WORKTREE="$(git rev-parse --show-toplevel)"
+PRINCIPAL="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+
+PYTHON=""
+for base in "$WORKTREE" "$PRINCIPAL"; do
+    for candidato in "$base/venv/Scripts/python.exe" "$base/venv/bin/python" \
+                     "$base/.venv/Scripts/python.exe" "$base/.venv/bin/python"; do
+        if [ -x "$candidato" ]; then
+            PYTHON="$candidato"
+            break 2
+        fi
+    done
+done
+
+if [ -z "$PYTHON" ]; then
+    echo "❌ No encontré el venv (busqué venv/ y .venv/ en $WORKTREE y en $PRINCIPAL)."
+    echo "   Crealo en el árbol principal: python -m venv venv && venv/Scripts/pip install -r requirements.txt"
+    exit 1
+fi
+
+# Los tests corren sobre el código que se va a pushear: el del worktree.
+cd "$WORKTREE"
+
+echo "🛡️ Ejecutando auditoría de calidad antes del push (con $PYTHON)..."
+if "$PYTHON" -m pytest -q --cov=. --cov-config=.coveragerc --cov-fail-under=79; then
+    echo "✅ Calidad verificada (cobertura ≥ 79%). Permitiendo el push."
+    exit 0
+else
+    echo "❌ Error de calidad: los tests fallaron o la cobertura es menor al 79%."
+    echo "Por favor, añadí más unit tests antes de pushear."
+    exit 1
+fi
