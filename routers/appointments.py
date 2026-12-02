@@ -1,7 +1,10 @@
 import logging
+import random
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 from slowapi import Limiter
@@ -768,6 +771,69 @@ def create_appointment(
     end = _naive(_resolve_end_time(start, apt_data.end_time_utc, config))
     _validate_times(start, end)
 
+    apt = _con_reintento_ante_deadlock(
+        db, f"alta de turno (clínica {clinic_id})",
+        lambda: _guardar_turno_nuevo(db, apt_data, clinic_id, user_id, roles, start, end),
+    )
+
+    logger.info(
+        f"Appointment {apt.appointment_id} created for patient {apt_data.patient_user_id} "
+        f"with dentist {apt_data.dentist_user_id} (clinic {clinic_id})"
+    )
+
+    # Sincronizar con Google Calendar (fallo silencioso — no revierte el turno)
+    _sync_to_gcal(db, apt, config, apt_data.patient_email, action="create")
+    if not config or not config.google_refresh_token:
+        logger.info(f"Appointment {apt.appointment_id} saved to DB only — dentist has no GCal connected")
+
+    db.refresh(apt)
+    return _uno_con_telefono_vigente(apt)
+
+
+# Deadlock de InnoDB (#571): MySQL deshace la transacción entera y pide reintentarla.
+_MYSQL_DEADLOCK = 1213
+# 6 intentos con espera exponencial y al azar: con 3 intentos de espera fija, 10 a 20 altas a la
+# vez seguían chocando entre sí y fallaba 1 de cada 10; así, 0 de 300 (scripts/reproducir_571.py).
+# La espera suma como mucho ~3 s, y sólo si se amontonan muchas altas.
+_INTENTOS_ANTE_DEADLOCK = 6
+
+
+def es_deadlock(e: Exception) -> bool:
+    """True si es el 1213 de MySQL («Deadlock found ... try restarting transaction»)."""
+    args = getattr(getattr(e, "orig", None), "args", None) or ()
+    return isinstance(e, OperationalError) and bool(args) and args[0] == _MYSQL_DEADLOCK
+
+
+def _con_reintento_ante_deadlock(db: Session, que: str, transaccion):
+    """
+    Corre `transaccion` (que termina en su commit) y, ante un 1213, la rehace entera: hasta 6 veces,
+    con una espera al azar que se duplica en cada intento (#571).
+
+    El alta busca solapamientos con `FOR UPDATE` y, si el horario está libre, InnoDB bloquea el
+    hueco del índice donde iría el turno; después inserta ahí. Dos altas a la vez en el mismo
+    hueco se traban, y eso es lo que impide dar dos turnos en el mismo horario: una de las dos
+    pierde. Pero el hueco es del índice, no del odontólogo: MySQL entra por
+    `ix_appointments_clinic_id`, y dos clínicas sin turnos en ese rango (las nuevas, al final del
+    índice) caen en el mismo hueco y se traban aunque no tengan nada que ver.
+    Por eso no se cambia el bloqueo: se reintenta. Al reintentar, la que perdió ve el turno de la
+    otra (si era el mismo horario, sale el 409 de siempre) o entra sin problema (si no lo era).
+    No duplica nada: el deadlock ya deshizo todo lo de ese intento.
+    """
+    for intento in range(1, _INTENTOS_ANTE_DEADLOCK + 1):
+        try:
+            return transaccion()
+        except OperationalError as e:
+            db.rollback()
+            if not es_deadlock(e) or intento == _INTENTOS_ANTE_DEADLOCK:
+                raise
+            logger.warning(f"Deadlock en {que}, intento {intento} de {_INTENTOS_ANTE_DEADLOCK}: se reintenta")
+            time.sleep(random.uniform(0, 0.05 * 2 ** intento))
+    raise AssertionError("inalcanzable")
+
+
+def _guardar_turno_nuevo(db: Session, apt_data: AppointmentCreate, clinic_id: int, user_id: int,
+                         roles: list[str], start: datetime, end: datetime) -> Appointment:
+    """La transacción del alta, de la primera lectura al commit: lo que se rehace ante un 1213."""
     # Lista de espera (#298): la entrada se toma ANTES del solapamiento, así una que ya no está
     # disponible corta sin haber bloqueado la agenda. Su lock evita que dos personas le den dos
     # turnos al mismo paciente a la vez.
@@ -809,19 +875,7 @@ def create_appointment(
     )
     db.commit()
     db.refresh(apt)
-
-    logger.info(
-        f"Appointment {apt.appointment_id} created for patient {apt_data.patient_user_id} "
-        f"with dentist {apt_data.dentist_user_id} (clinic {clinic_id})"
-    )
-
-    # Sincronizar con Google Calendar (fallo silencioso — no revierte el turno)
-    _sync_to_gcal(db, apt, config, apt_data.patient_email, action="create")
-    if not config or not config.google_refresh_token:
-        logger.info(f"Appointment {apt.appointment_id} saved to DB only — dentist has no GCal connected")
-
-    db.refresh(apt)
-    return _uno_con_telefono_vigente(apt)
+    return apt
 
 
 @router.put("/{appointment_id}", response_model=AppointmentResponse,
