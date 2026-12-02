@@ -77,12 +77,15 @@ def test_un_deadlock_se_reintenta_y_queda_un_solo_turno(client, monkeypatch):
     assert _turnos() == 1
 
 
-def test_seis_deadlocks_seguidos_salen_como_error(client, monkeypatch):
+def test_seis_deadlocks_seguidos_son_503(client, monkeypatch):
+    """No es un error del sistema sino mucho movimiento: 503 con Retry-After, no 500."""
     llamadas = _falla_las_primeras(monkeypatch, ap._INTENTOS_ANTE_DEADLOCK)
 
-    with pytest.raises(OperationalError):
-        client.post(URL, json=_cuerpo())
+    res = client.post(URL, json=_cuerpo())
 
+    assert res.status_code == 503, res.text
+    assert res.headers["Retry-After"] == "2"
+    assert "Probá guardar el turno de nuevo" in res.json()["detail"]
     assert llamadas["n"] == ap._INTENTOS_ANTE_DEADLOCK
     assert _turnos() == 0
 

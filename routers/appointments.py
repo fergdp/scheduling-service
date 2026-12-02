@@ -771,10 +771,21 @@ def create_appointment(
     end = _naive(_resolve_end_time(start, apt_data.end_time_utc, config))
     _validate_times(start, end)
 
-    apt = _con_reintento_ante_deadlock(
-        db, f"alta de turno (clínica {clinic_id})",
-        lambda: _guardar_turno_nuevo(db, apt_data, clinic_id, user_id, roles, start, end),
-    )
+    try:
+        apt = _con_reintento_ante_deadlock(
+            db, f"alta de turno (clínica {clinic_id})",
+            lambda: _guardar_turno_nuevo(db, apt_data, clinic_id, user_id, roles, start, end),
+        )
+    except OperationalError as e:
+        # Se agotaron los reintentos (#571): no es un error del sistema, es mucho movimiento a la
+        # vez. 503 para que el front invite a probar de nuevo.
+        if not es_deadlock(e):
+            raise
+        raise HTTPException(
+            status_code=503,
+            detail="Hay mucho movimiento en este momento. Probá guardar el turno de nuevo.",
+            headers={"Retry-After": "2"},
+        )
 
     logger.info(
         f"Appointment {apt.appointment_id} created for patient {apt_data.patient_user_id} "
