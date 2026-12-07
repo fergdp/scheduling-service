@@ -23,6 +23,8 @@ from dependencies import get_clinic_id, get_current_user, get_user_id
 HABILITADA = b"\x01"
 DESHABILITADA = b"\x00"
 UNA_FECHA = datetime(2026, 11, 10, 12, 0)
+# El hash de la fila y la huella del token coinciden (#330): estos tests miran la cuenta.
+HASH = "$2a$10$" + "h" * 53
 
 
 @pytest.fixture(autouse=True)
@@ -36,6 +38,7 @@ def _token(**cambios) -> str:
     cuerpo = {
         "user_id": 7, "clinic_id": 1, "roles": ["ROLE_RECEPTIONIST"],
         "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+        "pwd": dependencies.huella_de_contrasena(HASH),
     }
     cuerpo.update(cambios)
     cuerpo = {k: v for k, v in cuerpo.items() if v is not None}
@@ -81,18 +84,18 @@ def _pedir(ruta: str, fila):
 
 @pytest.mark.parametrize("ruta", ["/con-clinica", "/con-usuario"])
 def test_la_cuenta_habilitada_entra(ruta):
-    assert _pedir(ruta, (1, HABILITADA, None)).status_code == 200
+    assert _pedir(ruta, (1, HABILITADA, None, HASH)).status_code == 200
 
 
 @pytest.mark.parametrize("ruta", ["/con-clinica", "/con-usuario"])
 @pytest.mark.parametrize(
     "fila",
     [
-        pytest.param((1, DESHABILITADA, None), id="deshabilitada"),
-        pytest.param((1, DESHABILITADA, UNA_FECHA), id="dada-de-baja"),
+        pytest.param((1, DESHABILITADA, None, HASH), id="deshabilitada"),
+        pytest.param((1, DESHABILITADA, UNA_FECHA, HASH), id="dada-de-baja"),
         # #485: un dado de baja puede quedar con is_enabled = 1. Vale la marca igual.
-        pytest.param((1, HABILITADA, UNA_FECHA), id="dada-de-baja-con-is_enabled-prendido"),
-        pytest.param((1, None, None), id="is_enabled-vacio"),
+        pytest.param((1, HABILITADA, UNA_FECHA, HASH), id="dada-de-baja-con-is_enabled-prendido"),
+        pytest.param((1, None, None, HASH), id="is_enabled-vacio"),
     ],
 )
 def test_la_cuenta_que_no_puede_entrar_es_401(ruta, fila):
@@ -102,9 +105,9 @@ def test_la_cuenta_que_no_puede_entrar_es_401(ruta, fila):
 
 
 def test_sin_sesion_tambien_para_lo_que_solo_lee_el_token():
-    assert _pedir("/con-token", (1, DESHABILITADA, UNA_FECHA)).json() == {"hay_sesion": False}
+    assert _pedir("/con-token", (1, DESHABILITADA, UNA_FECHA, HASH)).json() == {"hay_sesion": False}
     dependencies._user_clinic_cache.clear()
-    assert _pedir("/con-token", (1, HABILITADA, None)).json() == {"hay_sesion": True}
+    assert _pedir("/con-token", (1, HABILITADA, None, HASH)).json() == {"hay_sesion": True}
 
 
 def test_el_usuario_que_ya_no_esta_en_la_base_no_tiene_sesion():
@@ -112,17 +115,17 @@ def test_el_usuario_que_ya_no_esta_en_la_base_no_tiene_sesion():
 
 
 def test_un_token_sin_user_id_no_tiene_sesion():
-    with _base_con((1, HABILITADA, None)):
+    with _base_con((1, HABILITADA, None, HASH)):
         r = _cliente.get("/con-token", cookies={"token": _token(user_id=None)})
     assert r.json() == {"hay_sesion": False}
 
 
 def test_la_cuenta_reactivada_vuelve_a_entrar_cuando_vence_el_cache():
-    assert _pedir("/con-usuario", (1, DESHABILITADA, UNA_FECHA)).status_code == 401
+    assert _pedir("/con-usuario", (1, DESHABILITADA, UNA_FECHA, HASH)).status_code == 401
     # Mientras dura el cache, la base dice otra cosa y no se la consulta.
-    assert _pedir("/con-usuario", (1, HABILITADA, None)).status_code == 401
+    assert _pedir("/con-usuario", (1, HABILITADA, None, HASH)).status_code == 401
     dependencies._user_clinic_cache.clear()  # = pasó el TTL
-    assert _pedir("/con-usuario", (1, HABILITADA, None)).status_code == 200
+    assert _pedir("/con-usuario", (1, HABILITADA, None, HASH)).status_code == 200
 
 
 def test_la_ventana_del_cache_es_de_un_minuto():
@@ -131,12 +134,13 @@ def test_la_ventana_del_cache_es_de_un_minuto():
 
 
 def test_una_sola_consulta_para_la_sesion_y_la_clinica():
-    with _base_con((1, HABILITADA, None)) as fabrica:
+    with _base_con((1, HABILITADA, None, HASH)) as fabrica:
         r = _cliente.get("/con-clinica", cookies={"token": _token()})
     assert r.status_code == 200
     assert fabrica.call_count == 1
     sql = str(fabrica.return_value.execute.call_args.args[0])
     assert "is_enabled" in sql and "deactivated_at" in sql and "clinic_id" in sql
+    assert "password_hash" in sql
 
 
 # --- La regla -------------------------------------------------------------------------------
@@ -165,7 +169,7 @@ def test_is_enabled_se_lee_bien_venga_como_venga(valor, esperado):
     ],
 )
 def test_puede_entrar_es_la_regla_de_dental_clinic(is_enabled, deactivated_at, esperado):
-    fila = dependencies.FilaDeUsuario(1, is_enabled, deactivated_at)
+    fila = dependencies.FilaDeUsuario(1, is_enabled, deactivated_at, HASH)
     assert dependencies.puede_entrar(fila) is esperado
 
 
@@ -184,7 +188,7 @@ def test_si_la_base_no_responde_es_503_y_no_se_cachea():
 
 
 def test_un_user_id_que_no_es_un_numero_no_tiene_sesion():
-    with _base_con((1, HABILITADA, None)):
+    with _base_con((1, HABILITADA, None, HASH)):
         r = _cliente.get("/con-token", cookies={"token": _token(user_id="abc")})
     assert r.json() == {"hay_sesion": False}
 
@@ -201,6 +205,6 @@ def _rol_primero(clinic_id: int = Depends(get_clinic_id)):
 
 
 def test_con_el_guard_de_rol_primero_la_cuenta_cortada_tambien_es_401():
-    assert _pedir("/rol-primero", (1, DESHABILITADA, UNA_FECHA)).status_code == 401
+    assert _pedir("/rol-primero", (1, DESHABILITADA, UNA_FECHA, HASH)).status_code == 401
     dependencies._user_clinic_cache.clear()
-    assert _pedir("/rol-primero", (1, HABILITADA, None)).status_code == 200
+    assert _pedir("/rol-primero", (1, HABILITADA, None, HASH)).status_code == 200

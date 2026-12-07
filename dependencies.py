@@ -1,5 +1,7 @@
 import logging
 import base64
+import hashlib
+import hmac
 import os
 import threading
 from collections import namedtuple
@@ -151,8 +153,8 @@ def key_por_usuario_o_ip(request: Request) -> str:
 
 # --- La fila de `users` que decide la sesion (#547) y la clinica (#82 H1) ------
 # Una sola consulta por usuario, cacheada, contesta dos preguntas: si la cuenta puede seguir
-# adentro y cual es su clinica. El #330 (la huella de la contrasena) va a sumar su columna a
-# esta misma fila y su comparacion a `_la_sesion_sigue_valida`.
+# adentro y cual es su clinica. El #330 (la huella de la contrasena) suma a
+# esta misma fila `password_hash`, y su comparacion a `_la_sesion_sigue_valida`.
 #
 # En el cache hay una `FilaDeUsuario` o `_NO_EXISTE` (el usuario no esta en la base: se
 # cachea igual). `_MISSING` es otra cosa: marca "no esta en el cache".
@@ -168,7 +170,9 @@ def key_por_usuario_o_ip(request: Request) -> str:
 # falta una, la consulta falla y NADIE entra: el GRANT va en el VPS antes que el deploy.
 _MISSING = object()
 _NO_EXISTE = object()
-FilaDeUsuario = namedtuple("FilaDeUsuario", ["clinic_id", "is_enabled", "deactivated_at"])
+FilaDeUsuario = namedtuple(
+    "FilaDeUsuario", ["clinic_id", "is_enabled", "deactivated_at", "password_hash"]
+)
 _user_clinic_cache: TTLCache = TTLCache(maxsize=10000, ttl=60)
 _user_clinic_cache_lock = threading.Lock()
 
@@ -184,7 +188,10 @@ def _fila_de_usuario(user_id: int):
     db = ClinicSessionLocal()
     try:
         row = db.execute(
-            text("SELECT clinic_id, is_enabled, deactivated_at FROM users WHERE user_id = :uid"),
+            text(
+                "SELECT clinic_id, is_enabled, deactivated_at, password_hash "
+                "FROM users WHERE user_id = :uid"
+            ),
             {"uid": user_id},
         ).first()
     except SQLAlchemyError:
@@ -199,7 +206,7 @@ def _fila_de_usuario(user_id: int):
     finally:
         db.close()
 
-    fila = _NO_EXISTE if row is None else FilaDeUsuario(row[0], row[1], row[2])
+    fila = _NO_EXISTE if row is None else FilaDeUsuario(row[0], row[1], row[2], row[3])
     with _user_clinic_cache_lock:
         _user_clinic_cache[user_id] = fila
     return fila
@@ -238,6 +245,44 @@ def puede_entrar(fila: FilaDeUsuario) -> bool:
     return _bit_verdadero(fila.is_enabled) and fila.deactivated_at is None
 
 
+# --- La huella de la contrasena (#330) ----------------------------------------------------
+# dental-clinic (#328) firma en el claim `pwd` una huella del `password_hash` que el usuario
+# tenia al emitirse el token. Si la contrasena cambia (por el panel o por el reset de
+# onboarding), la huella deja de coincidir y el token deja de valer en los ocho servicios, no
+# recien cuando vence. La formula es la de `JwtUtil.huellaDeContrasena` de dental-clinic, que
+# es quien emite el token: si este servicio calculara otra, NINGUN token valdria aca. La fija el
+# vector comun de `tests/test_huella_contrasena.py`, repetido en los ocho servicios.
+CLAIM_HUELLA_CONTRASENA = "pwd"
+
+
+def huella_de_contrasena(password_hash: str, clave=None) -> str:
+    """
+    HMAC-SHA256 con la clave del JWT sobre "pwd-huella:" + hash, en base64url sin relleno, los
+    primeros 22 caracteres. `clave` es para el vector de los tests; si no, la del JWT.
+    """
+    firma = hmac.new(
+        SECRET_KEY_BYTES if clave is None else clave,
+        ("pwd-huella:" + password_hash).encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+    return base64.urlsafe_b64encode(firma).decode("ascii").rstrip("=")[:22]
+
+
+def contrasena_vigente(payload: dict, password_hash) -> bool:
+    """
+    Si el token trae la huella del `password_hash` que esta HOY en la base. Un token sin huella,
+    o con una que no es texto, no vale (#329, como en dental-clinic). Compara en tiempo constante.
+    """
+    huella = payload.get(CLAIM_HUELLA_CONTRASENA)
+    if not isinstance(huella, str) or password_hash is None:
+        return False
+    if isinstance(password_hash, (bytes, bytearray)):
+        password_hash = password_hash.decode("utf-8")
+    return hmac.compare_digest(
+        huella.encode("utf-8"), huella_de_contrasena(password_hash).encode("utf-8")
+    )
+
+
 def _la_sesion_sigue_valida(payload: dict) -> bool:
     """
     Si el usuario del token todavia puede usar este servicio (#547). Falla cerrada: un token
@@ -259,7 +304,28 @@ def _la_sesion_sigue_valida(payload: dict) -> bool:
     if not puede_entrar(fila):
         logger.warning(f"user_id={user_id} deshabilitado o dado de baja — sin sesion (#547)")
         return False
-    # #330: aca se suma comparar la huella de la contrasena del token con la de `fila`.
+    if not contrasena_vigente(payload, fila.password_hash):
+        # #330: la huella no es la del hash de la fila. Puede ser que el token sea VIEJO (la
+        # contrasena cambio despues de emitirlo) o que la fila del cache lo sea (la persona
+        # cambio la contrasena y volvio a entrar antes de que venciera el cache: su token nuevo
+        # trae la huella del hash nuevo). Para no sacar de la sesion a quien acaba de entrar, se
+        # relee la fila una vez antes de cortar. Cuesta una consulta solo cuando no coincide: un
+        # token viejo que se sigue usando cuesta una consulta por pedido (por clave primaria), y
+        # con la base caida esa relectura da 503 en vez de 401. Un token sin una huella de texto
+        # no se relee: no puede coincidir nunca.
+        if isinstance(payload.get(CLAIM_HUELLA_CONTRASENA), str):
+            with _user_clinic_cache_lock:
+                _user_clinic_cache.pop(uid, None)
+            fila = _fila_de_usuario(uid)
+        if (
+            fila is _NO_EXISTE
+            or not puede_entrar(fila)
+            or not contrasena_vigente(payload, fila.password_hash)
+        ):
+            logger.warning(
+                f"user_id={user_id} con un token sin la huella de la contrasena vigente — sin sesion (#330)"
+            )
+            return False
     return True
 
 

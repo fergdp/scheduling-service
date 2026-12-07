@@ -12,12 +12,19 @@ def clear_clinic_cache():
     dependencies._user_clinic_cache.clear()
 
 
+# Estos tests miran la clinica (#82 H1). La huella de la contrasena (#330) la prueba
+# `test_huella_contrasena.py`; aca la fila trae un hash cualquiera y la huella se da por buena.
+@pytest.fixture(autouse=True)
+def _huella_aparte(monkeypatch):
+    monkeypatch.setattr(dependencies, "contrasena_vigente", lambda payload, password_hash: True)
+
+
 def _patch_db_returning(clinic_id):
     fake_session = MagicMock()
     if clinic_id is None:
         fake_session.execute.return_value.first.return_value = None
     else:
-        fake_session.execute.return_value.first.return_value = (clinic_id, b"\x01", None)
+        fake_session.execute.return_value.first.return_value = (clinic_id, b"\x01", None, "hash")
     return patch.object(dependencies, "ClinicSessionLocal", return_value=fake_session)
 
 
@@ -118,7 +125,7 @@ def test_get_clinic_id_rejects_token_without_user_id():
 
 def test_db_lookup_is_cached_within_ttl():
     fake_session = MagicMock()
-    fake_session.execute.return_value.first.return_value = (1, b"\x01", None)
+    fake_session.execute.return_value.first.return_value = (1, b"\x01", None, "hash")
     with patch.object(dependencies, "ClinicSessionLocal", return_value=fake_session):
         get_clinic_id({"user_id": 99, "clinic_id": 1})
         get_clinic_id({"user_id": 99, "clinic_id": 1})
@@ -132,7 +139,7 @@ def test_resolve_db_clinic_id_uses_clinic_db_not_scheduling_db():
     SessionLocal acá, scheduling tira 1146 "Table users doesn't exist" en prod.
     """
     fake_clinic_session = MagicMock()
-    fake_clinic_session.execute.return_value.first.return_value = (7, b"\x01", None)
+    fake_clinic_session.execute.return_value.first.return_value = (7, b"\x01", None, "hash")
     fake_scheduling_session = MagicMock()
 
     with patch.object(dependencies, "ClinicSessionLocal", return_value=fake_clinic_session), \
