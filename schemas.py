@@ -27,6 +27,50 @@ def _a_utc(v: datetime) -> datetime:
         raise ValueError("date is out of range")
 
 
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _hay_surrogate_suelto(valor) -> bool:
+    """¿Algún texto del cuerpo (valor o nombre de clave, a cualquier profundidad) trae un
+    surrogate suelto? El parser de JSON acepta `"\\ud800"`, pero no se puede codificar en UTF-8.
+
+    Recorre con una pila y no con recursión: un JSON anidado unos 600 niveles (1 KB) pasa el
+    parser, y la versión recursiva reventaba con RecursionError, que Pydantic no convierte (500)."""
+    pendientes = [valor]
+    while pendientes:
+        v = pendientes.pop()
+        if isinstance(v, str):
+            if _SURROGATE.search(v):
+                return True
+        elif isinstance(v, dict):
+            pendientes.extend(v.keys())
+            pendientes.extend(v.values())
+        elif isinstance(v, (list, tuple)):
+            pendientes.extend(v)
+    return False
+
+
+class Entrada(BaseModel):
+    """
+    Base de TODO modelo que llega como cuerpo de un pedido (#574).
+
+    Un surrogate suelto (`"\\ud800"`) pasa el parser de JSON y la validación de un `str`, pero
+    MySQL (utf8mb4) no lo puede guardar: el driver falla al codificarlo (`UnicodeEncodeError`) y
+    el pedido salía como 500, después de haber hecho lo que viniera antes del guardado. Acá se
+    rechaza con 422 antes de entrar al endpoint, en todos los campos de texto a la vez (motivos,
+    notas, nombres, teléfonos…), también en los que se agreguen después.
+
+    Que todo cuerpo herede de acá lo fija `tests/test_errores_de_validacion.py`.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _texto_que_se_puede_guardar(cls, datos):
+        if _hay_surrogate_suelto(datos):
+            raise ValueError("el texto tiene un carácter inválido")
+        return datos
+
+
 class OAuthUrlResponse(BaseModel):
     auth_url: str
 
@@ -62,7 +106,7 @@ class AppointmentBase(BaseModel):
     reason: Optional[str] = None
 
 
-class AppointmentCreate(BaseModel):
+class AppointmentCreate(Entrada):
     dentist_user_id: int = Field(gt=0)
     patient_user_id: int = Field(gt=0)
     # Los topes son los de las columnas. Sin ellos, un dato más largo —un teléfono con dos números y
@@ -118,7 +162,7 @@ class AppointmentCreate(BaseModel):
         return _a_utc(v) if v is not None else None
 
 
-class AppointmentUpdate(BaseModel):
+class AppointmentUpdate(Entrada):
     """
     Editar fecha/hora, motivo y/o odontólogo de un turno activo.
     dentist_user_id: cambiar de profesional (sólo staff). El turno se saca del Google
@@ -196,7 +240,7 @@ class AppointmentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class AppointmentStatusUpdate(BaseModel):
+class AppointmentStatusUpdate(Entrada):
     """
     Cambio de estado. El staff (ADMIN, RECEPTIONIST, odontólogo asignado) puede pasar a
     cualquier estado distinto del actual; el paciente sólo puede cancelar un turno
@@ -228,7 +272,7 @@ _ID_MAXIMO = 2**63 - 1
 IdDePaciente = Annotated[int, Field(strict=True, gt=0, le=_ID_MAXIMO)]
 
 
-class UpcomingByPatientRequest(BaseModel):
+class UpcomingByPatientRequest(Entrada):
     """
     De qué pacientes se quiere saber si ya tienen turno. Los repetidos cuentan una sola vez; una
     lista vacía es válida y devuelve una respuesta vacía.
@@ -299,7 +343,7 @@ def _normalizar_nota(v: Optional[str]) -> Optional[str]:
     return v or None
 
 
-class WaitlistEntryCreate(BaseModel):
+class WaitlistEntryCreate(Entrada):
     patient_user_id: int = Field(gt=0)
     patient_name: Optional[str] = Field(default=None, max_length=255)
     patient_phone: Optional[str] = Field(default=None, max_length=50)
@@ -320,7 +364,7 @@ class WaitlistEntryCreate(BaseModel):
         return _normalizar_nota(v)
 
 
-class WaitlistEntryUpdate(BaseModel):
+class WaitlistEntryUpdate(Entrada):
     """
     Editar una entrada. Sólo se tocan los campos que vienen en el pedido: para pasar a
     «cualquier odontólogo» se manda `dentist_user_id: null` explícito, y para borrar la nota,
@@ -431,7 +475,7 @@ class ScheduleSlotResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class ScheduleReplaceRequest(BaseModel):
+class ScheduleReplaceRequest(Entrada):
     """Reemplaza el horario semanal completo del odontólogo de una vez — no altas/bajas
     sueltas: la UI natural es «esto es mi semana», no editar fila por fila."""
     slots: list[ScheduleSlotIn]
@@ -453,7 +497,7 @@ class ScheduleResponse(BaseModel):
     slots: list[ScheduleSlotResponse]
 
 
-class ScheduleBlockCreate(BaseModel):
+class ScheduleBlockCreate(Entrada):
     start_time_utc: datetime
     end_time_utc: datetime
     reason: str = Field(min_length=1, max_length=500)

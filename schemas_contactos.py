@@ -11,7 +11,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from schemas import ContactoParaEscribir
+from schemas import ContactoParaEscribir, Entrada
 
 Motivo = Literal["CONTROL", "PRESUPUESTO", "RESENA"]
 Accion = Literal["ESCRITO", "POSPUESTO", "NO_SUGERIR", "NO_SUGERIR_NADA"]
@@ -71,7 +71,7 @@ class PacienteAMarcar(BaseModel):
     quote_id: Optional[int] = Field(default=None, gt=0)
 
 
-class MarcaPedido(BaseModel):
+class MarcaPedido(Entrada):
     """
     Lo que hizo la persona con un aviso. Varios pacientes porque un aviso puede nombrar a varios.
 
@@ -162,7 +162,7 @@ class ConfigDeContactos(BaseModel):
     puede_editar: bool
 
 
-class ConfigPedido(BaseModel):
+class ConfigPedido(Entrada):
     """
     Lo que se guarda, entero: lo que no viene vuelve a lo de fábrica. Un texto vacío (o sólo
     espacios) también es «el de fábrica». Las reglas que miran el contenido (marcadores, el link)
@@ -175,7 +175,7 @@ class ConfigPedido(BaseModel):
     motivos_activos: list[Literal["PRESUPUESTO", "CONTROL"]] = Field(default_factory=lambda: ["PRESUPUESTO", "CONTROL"])
 
 
-class VistaPreviaPedido(BaseModel):
+class VistaPreviaPedido(Entrada):
     """Un texto (vacío = el de fábrica) armado con un paciente de ejemplo, para la configuración."""
     cual: Literal["control", "chicos", "presupuesto", "resena"]
     texto: Optional[str] = Field(default=None, max_length=1000)
