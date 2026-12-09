@@ -195,6 +195,24 @@ def test_presupuestos_que_entran_y_que_no(clinica, client):
     assert "te lo podemos actualizar" in r["avisos"][0]["mensaje"]
 
 
+def test_un_vencido_que_quoting_ya_paso_a_expired_entra_igual(clinica, client):
+    """#580: desde el #513 quoting pasa a EXPIRED un SENT vencido apenas alguien abre Presupuestos.
+    Sigue siendo un presupuesto sin respuesta: entra, con la misma ventana y la misma regla de
+    versión nueva que un SENT."""
+    for i in range(40, 45):
+        clinica.usuario(i, f"P{i} X", f"351 555-{i:04d}")
+    clinica.presupuesto(1, 40, 30, estado="EXPIRED", vence=hace(5))     # entra
+    clinica.presupuesto(2, 41, 91, estado="EXPIRED", vence=hace(60))    # muy viejo
+    clinica.presupuesto(3, 42, 30, estado="EXPIRED", vence=hace(5))     # ya tiene una versión nueva
+    clinica.presupuesto(4, 42, 3, estado="DRAFT", version_de=3)
+    clinica.presupuesto(5, 43, 30, estado="REJECTED")                   # ya respondió
+    clinica.presupuesto(6, 44, 30, estado="CONVERTED")
+    r = hoy(client)
+    assert quienes(r) == [("PRESUPUESTO", [40])]
+    assert r["avisos"][0]["presupuesto_vencido"] is True
+    assert "te lo podemos actualizar" in r["avisos"][0]["mensaje"]
+
+
 def test_la_version_nueva_es_la_que_cuenta(clinica, client):
     clinica.usuario(40, "Ana X", "351 555-0040")
     clinica.presupuesto(1, 40, 40)

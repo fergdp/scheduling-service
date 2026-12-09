@@ -7,7 +7,7 @@ Dos motivos automáticos (decisiones de Fernando, 2026-11-20):
 
 | Motivo | Entra si… | No entra si… |
 |---|---|---|
-| PRESUPUESTO | Tiene un presupuesto `SENT` emitido hace entre 7 y 90 días, vencido o no | Tiene un turno futuro |
+| PRESUPUESTO | Tiene un presupuesto enviado y sin respuesta (`SENT` o `EXPIRED`) emitido hace entre 7 y 90 días, vencido o no | Tiene un turno futuro |
 | CONTROL | Su última atención fue hace entre 180 y 1095 días | Tiene un turno futuro, o está en tratamiento de ortodoncia (`ACTIVO`, `EN_PAUSA` o `CONTENCION`: lo ve el ortodoncista) |
 
 - «Última atención» es la prestación más nueva de su historia (`treatment_procedures`) o su último
@@ -94,6 +94,13 @@ TOPE_SIN_TELEFONO = 20
 # ortodoncista y no se le escribe por un control general. Es una lista de los que SACAN, a propósito:
 # un estado nuevo allá no deja a nadie sin control. ⚠️ Si se suma uno en tratamiento, va acá.
 ORTO_EN_TRATAMIENTO = ("ACTIVO", "EN_PAUSA", "CONTENCION")
+
+# Los estados de un presupuesto (`quote.estado` de quoting) enviado y sin respuesta del paciente.
+# `EXPIRED` va a propósito (#580): desde el #513 quoting pasa a EXPIRED un `SENT` vencido apenas
+# alguien abre Presupuestos, y perseguir a los vencidos («¿querés que te lo actualice?») es el caso
+# principal de este motivo. ⚠️ Se compara contra el TEXTO: si quoting renombra un estado o suma
+# otro «sin respuesta», no falla nada y el motivo queda vacío. Va también acá.
+PRESUPUESTO_SIN_RESPUESTA = ("SENT", "EXPIRED")
 
 # Los turnos de antes que cuentan como «vino»: todos menos los cancelados y los ausentes.
 _TURNO_QUE_CUENTA = (AppointmentStatus.SCHEDULED, AppointmentStatus.CONFIRMED,
@@ -225,12 +232,12 @@ def leer_presupuestos(clinic_id: int, hoy: date) -> list:
     filas = _consulta(
         f"SELECT q.id, q.patient_user_id, q.dentista_user_id, q.fecha_emision, q.fecha_vencimiento "
         f"FROM {BASE_PRESUPUESTOS}.quote q "
-        f"WHERE q.clinic_id = :c AND q.estado = 'SENT' AND q.patient_user_id IS NOT NULL "
+        f"WHERE q.clinic_id = :c AND q.estado IN :sin_respuesta AND q.patient_user_id IS NOT NULL "
         f"AND q.fecha_emision BETWEEN :desde AND :hasta "
         f"AND NOT EXISTS (SELECT 1 FROM {BASE_PRESUPUESTOS}.quote v "
         f"  WHERE v.clinic_id = q.clinic_id AND v.version_of_quote_id = COALESCE(q.version_of_quote_id, q.id) "
         f"  AND v.id > q.id)",
-        {"c": clinic_id,
+        {"c": clinic_id, "sin_respuesta": list(PRESUPUESTO_SIN_RESPUESTA),
          "desde": hoy - timedelta(days=PRESUPUESTO_DIAS_MAXIMO),
          "hasta": hoy - timedelta(days=PRESUPUESTO_DIAS_MINIMO)},
         "los presupuestos",
