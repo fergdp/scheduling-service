@@ -152,6 +152,22 @@ def test_change_reason_con_un_surrogate_es_422_y_no_toca_el_turno(cliente, turno
                 b'{"status": "CANCELLED", "change_reason": "se enferm\\ud800"}')
     errores = _errores(r)
     assert any("carácter inválido" in e["msg"] for e in errores)
+    from conftest import TestingSessionLocal
+    from models import Appointment, AppointmentStatus
+    db = TestingSessionLocal()
+    try:
+        assert db.get(Appointment, turno_guardado).status == AppointmentStatus.SCHEDULED
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("profundidad", [10, 900])
+def test_un_cuerpo_muy_anidado_es_422_y_no_500(cliente, turno_guardado, profundidad):
+    """Unos 900 niveles de listas (2 KB) pasan el parser de JSON. Con un validador recursivo
+    reventaba con RecursionError, que Pydantic no convierte: 500."""
+    cuerpo = b'{"status": "CANCELLED", "x": ' + b"[" * profundidad + b'"\ud800"' + b"]" * profundidad + b"}"
+    errores = _errores(_mandar(cliente, "PATCH", f"{TURNOS}{turno_guardado}/status", cuerpo))
+    assert any("carácter inválido" in e["msg"] for e in errores), errores
 
 
 def test_un_emoji_bien_formado_sigue_pasando():

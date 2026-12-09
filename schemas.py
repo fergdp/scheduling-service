@@ -27,15 +27,26 @@ def _a_utc(v: datetime) -> datetime:
         raise ValueError("date is out of range")
 
 
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
 def _hay_surrogate_suelto(valor) -> bool:
     """¿Algún texto del cuerpo (valor o nombre de clave, a cualquier profundidad) trae un
-    surrogate suelto? El parser de JSON acepta `"\\ud800"`, pero no se puede codificar en UTF-8."""
-    if isinstance(valor, str):
-        return any("\ud800" <= c <= "\udfff" for c in valor)
-    if isinstance(valor, dict):
-        return any(_hay_surrogate_suelto(k) or _hay_surrogate_suelto(v) for k, v in valor.items())
-    if isinstance(valor, (list, tuple)):
-        return any(_hay_surrogate_suelto(v) for v in valor)
+    surrogate suelto? El parser de JSON acepta `"\\ud800"`, pero no se puede codificar en UTF-8.
+
+    Recorre con una pila y no con recursión: un JSON anidado unos 600 niveles (1 KB) pasa el
+    parser, y la versión recursiva reventaba con RecursionError, que Pydantic no convierte (500)."""
+    pendientes = [valor]
+    while pendientes:
+        v = pendientes.pop()
+        if isinstance(v, str):
+            if _SURROGATE.search(v):
+                return True
+        elif isinstance(v, dict):
+            pendientes.extend(v.keys())
+            pendientes.extend(v.values())
+        elif isinstance(v, (list, tuple)):
+            pendientes.extend(v)
     return False
 
 
