@@ -44,7 +44,7 @@ from fastapi import HTTPException  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 from dependencies import SessionLocal, engine  # noqa: E402
-from models import Appointment  # noqa: E402
+from models import Appointment, AppointmentAuditLog  # noqa: E402
 from routers import appointments as ap  # noqa: E402
 from schemas import AppointmentCreate  # noqa: E402
 
@@ -82,6 +82,10 @@ def _alta(i: int, mismo: bool, sin_reintento: bool, inicio: datetime,
 def _limpiar() -> None:
     db = SessionLocal()
     try:
+        # La auditoría primero: desde el #631 cada alta deja su fila, con FK al turno.
+        ids = db.query(Appointment.appointment_id).filter(Appointment.clinic_id >= BASE)
+        db.query(AppointmentAuditLog).filter(AppointmentAuditLog.appointment_id.in_(ids)).delete(
+            synchronize_session=False)
         db.query(Appointment).filter(Appointment.clinic_id >= BASE).delete(synchronize_session=False)
         db.commit()
     finally:

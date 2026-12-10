@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
 from cachetools import TTLCache
 from contextvars import ContextVar
+import clinica_en_el_log
 
 # Logger configuration
 logger = logging.getLogger(__name__)
@@ -326,6 +327,12 @@ def _la_sesion_sigue_valida(payload: dict) -> bool:
                 f"user_id={user_id} con un token sin la huella de la contrasena vigente — sin sesion (#330)"
             )
             return False
+    # La clínica de este pedido para los logs (#631): de la misma fila que acaba de validar la
+    # sesión, contrastada con la del token. Es la única fuente: `get_clinic_id` corta los que no
+    # coinciden, y acá esos quedan sin clínica.
+    clinica_en_el_log.anotar(
+        clinica_en_el_log.valor_para_el_log(_is_admin(payload), payload.get("clinic_id"), fila.clinic_id)
+    )
     return True
 
 

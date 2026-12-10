@@ -17,6 +17,7 @@ from jwt import InvalidTokenError
 from dotenv import load_dotenv
 from prometheus_fastapi_instrumentator import Instrumentator
 from pythonjsonlogger import jsonlogger
+from clinica_en_el_log import ClinicaEnElLog, abrir_pedido, cerrar_pedido, con_el_nivel_real
 
 load_dotenv()
 
@@ -28,6 +29,7 @@ class CustomJsonFormatter(jsonlogger.JsonFormatter):
         log_record["service"] = "scheduling-service"
         log_record["environment"] = os.getenv("APP_ENVIRONMENT", "prod")
         log_record.setdefault("user_id", "")
+        log_record.setdefault("clinic_id", "")
         log_record.setdefault("operation", "")
         log_record.setdefault("duration_ms", "")
         log_record.pop("color_message", None)
@@ -37,21 +39,28 @@ _json_formatter = CustomJsonFormatter("%(timestamp)s %(level)s %(name)s %(messag
 
 _stream_handler = logging.StreamHandler()
 _stream_handler.setFormatter(_json_formatter)
+_stream_handler.addFilter(ClinicaEnElLog())
 
 _handlers: list[logging.Handler] = [_stream_handler]
+
+def handler_de_loki(loki_url: str) -> logging.Handler:
+    """El handler que empuja a Loki. Sin `level` fijo: lo pone `con_el_nivel_real` con el de cada línea (#631)."""
+    import logging_loki
+    handler = con_el_nivel_real(logging_loki.LokiHandler(
+        url=f"{loki_url}/loki/api/v1/push",
+        tags={"service": "scheduling-service"},
+        version="1",
+    ))
+    handler.setFormatter(_json_formatter)
+    handler.addFilter(ClinicaEnElLog())
+    return handler
+
 
 # Loki handler — only enabled when LOKI_URL env var is set
 _loki_url = os.getenv("LOKI_URL")
 if _loki_url:
     try:
-        import logging_loki
-        _loki_handler = logging_loki.LokiHandler(
-            url=f"{_loki_url}/loki/api/v1/push",
-            tags={"service": "scheduling-service", "level": "info"},
-            version="1",
-        )
-        _loki_handler.setFormatter(_json_formatter)
-        _handlers.append(_loki_handler)
+        _handlers.append(handler_de_loki(_loki_url))
     except Exception:
         pass  # Loki not available — logs still go to stdout
 
@@ -200,8 +209,15 @@ async def log_requests(request: Request, call_next):
             user_id = "invalid_token"
 
     logging.info(f"Incoming request: {request.method} {request.url.path} from user: {user_id} (clinic: {clinic_id})")
-    response = await call_next(request)
-    return response
+    # La caja de la clínica de este pedido (#631): la llena `get_current_user` cuando contrasta la
+    # sesión con la base. La línea de arriba sale sin `clinic_id` (todavía no se contrastó nada).
+    # También queda en `request.state`, para el manejador de errores, que corre afuera de este contexto.
+    token_clinica, caja = abrir_pedido()
+    request.state.clinica_del_log = caja
+    try:
+        return await call_next(request)
+    finally:
+        cerrar_pedido(token_clinica)
 
 @app.exception_handler(Exception)
 async def exception_handler(request: Request, exc: Exception):
@@ -228,7 +244,14 @@ async def exception_handler(request: Request, exc: Exception):
         except InvalidTokenError:
             user_id = "invalid_token"
 
-    logging.exception(f"Unhandled exception for request: {request.method} {request.url.path} from user: {user_id} (clinic: {clinic_id})", exc_info=exc)
+    # La clínica contrastada (#631): este manejador corre afuera del contexto del pedido, así que la
+    # toma de la caja que dejó `log_requests` en `request.state`.
+    caja = getattr(request.state, "clinica_del_log", None) or {}
+    logging.exception(
+        f"Unhandled exception for request: {request.method} {request.url.path} from user: {user_id} (clinic: {clinic_id})",
+        exc_info=exc,
+        extra={"clinic_id": caja.get("clinica", "")},
+    )
     return JSONResponse(
         status_code=500,
         content={"message": "Internal Server Error"},
