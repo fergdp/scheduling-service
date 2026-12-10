@@ -876,8 +876,10 @@ def _guardar_turno_nuevo(db: Session, apt_data: AppointmentCreate, clinic_id: in
         status=AppointmentStatus.SCHEDULED,
     )
     db.add(apt)
+    db.flush()  # el id del turno nuevo: para la auditoría y para la entrada de la lista de espera
+    # Quién creó el turno (#631): la primera fila de su auditoría, sin estado anterior.
+    _add_audit(db, apt, user_id, None, AppointmentStatus.SCHEDULED.value, "Turno creado")
     if entrada is not None:
-        db.flush()  # el id del turno nuevo, para anotarlo en la entrada
         lista_espera.resolver_entrada(entrada, appointment_id=apt.appointment_id, user_id=user_id)
     # El horario se ocupó: si había un aviso de hueco liberado ahí, ya no hay nada que ofrecer.
     lista_espera.cerrar_avisos_ocupados(
